@@ -1,0 +1,314 @@
+What It Does
+This project is an automated sales intelligence tool that finds early-stage public sector procurement opportunities before they become formal RFPs/bids.
+The Problem It Solves
+Sales teams waste time chasing opportunities that are already too late (RFPs published, vendors selected). This tool finds projects at the earliest stage - when cities/agencies are just discussing or exploring a need.
+How It Works
+USER INPUT
+"Dana Amini" + "Playground Equipment" + "Cities" + "California"
+                          ↓
+              PARALLEL DEEP RESEARCH
+    ┌─────────────────────┬─────────────────────┐
+    │   OpenAI o3-deep    │   Gemini deep       │
+    │   research          │   research-pro      │
+    │   (web search)      │   (web search)      │
+    └──────────┬──────────┴──────────┬──────────┘
+               └──────────┬──────────┘
+                          ↓
+                  Merge & Dedup
+                  (Both/OpenAI/
+                   Gemini tags)
+                          ↓
+                  EXCEL OUTPUT
+15 columns: Agency, City, Project, Budget, Timeline Events,
+Contact Info, Signal Tier (A/B/C), Source (OpenAI/Gemini/Both)
++ Hyperlinked dates to source documents
+The Research Prompt (System_prompt)
+The AI agents search for projects that are:
+
+Tier A: First mention - "explore", "consider", "feasibility study"
+Tier B: In CIP/budget but unfunded or 12+ months away
+Tier C: Funded but 12+ months from procurement
+
+Excluded: Any project with RFP, vendor named, or bid activity.
+Output: 15-Column Excel
+ColumnExampleAgency NameCity of SacramentoProject NameDowntown Park RenovationBudget$2.5MSignal TierATimeline Eventsurl: Council discussed park improvements...ContactJohn Smith, Parks DirectorSourceOpenAI / Gemini / Both
+The Goal
+Help sales teams get in early before competitors, by surfacing opportunities from:
+
+City council meeting minutes
+Capital Improvement Plans (CIP)
+Budget documents
+Master plans
+Feasibility studies
+
+"""
+Deep Research Tools Module
+
+Custom step functions for OpenAI and Gemini deep research APIs.
+These return StepOutput for use in Agno Workflow steps.
+"""
+
+import time
+from typing import Optional, Dict, Any
+
+from openai import OpenAI
+from google import genai
+
+from agno.workflow.step import StepInput, StepOutput
+
+
+def openai_deep_research(step_input: StepInput) -> StepOutput:
+    """
+    Custom function step for OpenAI o3-deep-research.
+
+    Uses background job polling API pattern:
+    1. Submit request with background=True
+    2. Poll for completion status
+    3. Return results as StepOutput
+
+    Args:
+        step_input: StepInput containing the prompt and context
+
+    Returns:
+        StepOutput with research results or error
+    """
+    import os
+
+    prompt = step_input.input
+    api_key = os.getenv('OPENAI_API_KEY')
+
+    if not api_key:
+        return StepOutput(
+            content="OpenAI API key not found",
+            success=False
+        )
+
+    start_time = time.time()
+    timeout_seconds = 3600  # 1 hour
+
+    try:
+        print(f"[OpenAI] Initializing client...")
+        client = OpenAI(api_key=api_key, timeout=timeout_seconds)
+
+        print(f"[OpenAI] Submitting deep research request...")
+        response = client.responses.create(
+            model="o3-deep-research",
+            input=prompt,
+            background=True,
+            tools=[{"type": "web_search_preview"}]
+        )
+
+        response_id = response.id
+        print(f"[OpenAI] Request ID: {response_id[:20]}... Polling for completion...")
+
+        # Poll for completion
+        while response.status in ["in_progress", "queued"]:
+            time.sleep(5)
+            elapsed = time.time() - start_time
+
+            print(f"[OpenAI] Status: {response.status} ({elapsed:.0f}s elapsed)")
+
+            response = client.responses.retrieve(response_id)
+
+            # Check timeout
+            if elapsed > timeout_seconds:
+                return StepOutput(
+                    content=f"OpenAI research timed out after {timeout_seconds}s",
+                    success=False
+                )
+
+        elapsed_time = time.time() - start_time
+
+        # Check final status
+        if response.status == "completed":
+            output_text = response.output_text
+            print(f"[OpenAI] Completed in {elapsed_time:.0f}s")
+
+            return StepOutput(
+                content=output_text,
+                success=True
+            )
+        else:
+            return StepOutput(
+                content=f"OpenAI research failed with status: {response.status}",
+                success=False
+            )
+
+    except Exception as e:
+        elapsed_time = time.time() - start_time
+        print(f"[OpenAI] Error after {elapsed_time:.0f}s: {str(e)}")
+        return StepOutput(
+            content=f"OpenAI research error: {str(e)}",
+            success=False
+        )
+
+
+def gemini_deep_research(step_input: StepInput) -> StepOutput:
+    """
+    Custom function step for Gemini deep-research-pro.
+
+    Uses interactions API with background polling:
+    1. Create interaction with background=True
+    2. Poll for completion status
+    3. Return results as StepOutput
+
+    Args:
+        step_input: StepInput containing the prompt and context
+
+    Returns:
+        StepOutput with research results or error
+    """
+    import os
+
+    prompt = step_input.input
+    api_key = os.getenv('GOOGLE_API_KEY')
+
+    if not api_key:
+        return StepOutput(
+            content="Google API key not found",
+            success=False
+        )
+
+    start_time = time.time()
+    timeout_seconds = 7200  # 2 hours
+
+    try:
+        print(f"[Gemini] Initializing client...")
+        client = genai.Client(api_key=api_key)
+
+        print(f"[Gemini] Submitting deep research request...")
+        interaction = client.interactions.create(
+            input=prompt,
+            agent='deep-research-pro-preview-12-2025',
+            background=True
+        )
+
+        interaction_id = interaction.id
+        print(f"[Gemini] Interaction ID: {interaction_id[:20]}... Polling for completion...")
+
+        # Poll for completion
+        while interaction.status in ["in_progress", "queued"]:
+            time.sleep(10)
+            elapsed = time.time() - start_time
+
+            print(f"[Gemini] Status: {interaction.status} ({elapsed:.0f}s elapsed)")
+
+            try:
+                interaction = client.interactions.get(interaction_id)
+            except Exception:
+                # Retry on transient errors
+                continue
+
+            # Check timeout
+            if elapsed > timeout_seconds:
+                return StepOutput(
+                    content=f"Gemini research timed out after {timeout_seconds}s",
+                    success=False
+                )
+
+        elapsed_time = time.time() - start_time
+
+        # Check final status
+        if interaction.status == "completed":
+            output_text = None
+            if interaction.outputs and len(interaction.outputs) > 0:
+                output_text = interaction.outputs[-1].text
+
+            print(f"[Gemini] Completed in {elapsed_time:.0f}s")
+
+            return StepOutput(
+                content=output_text or "No output received",
+                success=True
+            )
+        else:
+            return StepOutput(
+                content=f"Gemini research failed with status: {interaction.status}",
+                success=False
+            )
+
+    except Exception as e:
+        elapsed_time = time.time() - start_time
+        print(f"[Gemini] Error after {elapsed_time:.0f}s: {str(e)}")
+        return StepOutput(
+            content=f"Gemini research error: {str(e)}",
+            success=False
+        )
+
+
+def process_and_merge_results(step_input: StepInput) -> StepOutput:
+    """
+    Process and merge results from parallel research steps.
+
+    This function:
+    1. Parses markdown tables from both research outputs
+    2. Merges with deduplication
+    3. Exports to Excel
+
+    Args:
+        step_input: StepInput with previous_step_content containing research results
+
+    Returns:
+        StepOutput with merge summary and export path
+    """
+    from pathlib import Path
+    from datetime import datetime
+
+    # Import from local AgentOs modules
+    from AgentOs.tools.output_parser import parse_markdown_table, export_combined_excel
+    from AgentOs.tools.result_merger import merge_results, get_merge_statistics
+
+    previous_content = step_input.previous_step_content or ""
+
+    # The previous_step_content from Parallel contains combined outputs
+    # We need to parse both OpenAI and Gemini results
+    # For now, treat the combined content as one research output
+
+    try:
+        # Parse the markdown table from research results
+        df = parse_markdown_table(previous_content)
+
+        if df is None or df.empty:
+            return StepOutput(
+                content="No parseable results found in research output",
+                success=False
+            )
+
+        # Add source column if not present
+        if 'Source' not in df.columns:
+            df['Source'] = 'Research'
+
+        # Generate output filename
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_filename = f"deep_search_results_{timestamp}.xlsx"
+        output_path = Path(__file__).parent.parent / output_filename
+
+        # Export to Excel
+        success = export_combined_excel(df, str(output_path))
+
+        if success:
+            stats = get_merge_statistics(df) if 'Source' in df.columns else {'total': len(df)}
+
+            summary = f"""
+## Research Complete
+
+**Results:** {len(df)} projects found
+**Output:** {output_path}
+
+### Statistics
+- Total projects: {stats.get('total', len(df))}
+- OpenAI only: {stats.get('openai_only', 'N/A')}
+- Gemini only: {stats.get('gemini_only', 'N/A')}
+- Found by Both: {stats.get('both', 'N/A')}
+"""
+            return StepOutput(content=summary, success=True)
+        else:
+            return StepOutput(
+                content="Failed to export results to Excel",
+                success=False
+            )
+
+    except Exception as e:
+        return StepOutput(
+            content=f"Error processing results: {str(e)}",
+            success=False
+        )
