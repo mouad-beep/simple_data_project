@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
     // Create job
     const jobId = uuidv4();
     const input: ResearchInput = { company, product, agency, territory };
-    createJob(jobId, input);
+    await createJob(jobId, input);
 
     // Start workflow in background (don't await)
     runWorkflowAsync(jobId, input);
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
 async function runWorkflowAsync(jobId: string, input: ResearchInput) {
   try {
     // Update status to running
-    updateJobStatus(jobId, 'running');
+    await updateJobStatus(jobId, 'running');
 
     // Run the LangGraph workflow
     const result = await runResearchWorkflow(input);
@@ -56,7 +56,7 @@ async function runWorkflowAsync(jobId: string, input: ResearchInput) {
     }
 
     // Update job with results
-    updateJob(jobId, {
+    await updateJob(jobId, {
       status: result.status,
       openaiResults: result.openaiResults,
       geminiResults: result.geminiResults,
@@ -67,6 +67,6 @@ async function runWorkflowAsync(jobId: string, input: ResearchInput) {
   } catch (error) {
     console.error('Workflow error:', error);
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    updateJobStatus(jobId, 'error', errorMessage);
+    await updateJobStatus(jobId, 'error', errorMessage);
   }
 }

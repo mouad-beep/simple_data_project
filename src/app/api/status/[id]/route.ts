@@ -16,7 +16,7 @@ export async function GET(
       );
     }
 
-    const job = getJob(id);
+    const job = await getJob(id);
 
     if (!job) {
       return NextResponse.json(
